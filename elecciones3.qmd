@@ -1,0 +1,290 @@
+---
+title: "Elecciones29N"
+author: "MARIO GOMEZ"
+format: html
+editor: visual
+---
+
+## 
+
+```{R}
+library(dplyr)
+library(tidyr)
+
+ruta <- "../Desktop/elecciones/"
+datos <- readRDS(paste0(ruta, "datos_app_29N.rds"))
+
+resumen      <- datos$resumen %>% filter(P90 > 0)
+sims         <- datos$sims
+provincias   <- datos$provincias
+escanos_prov <- datos$escanos_prov
+disputados   <- datos$disputados
+
+# Serializar datos a JSON ligero
+to_json_df <- function(df) {
+  rows <- apply(df, 1, function(r) {
+    vals <- mapply(function(v, n) {
+      if (suppressWarnings(!is.na(as.numeric(v)))) {
+        paste0('"', n, '":', as.numeric(v))
+      } else {
+        paste0('"', n, '":"', gsub('"', '\\"', v), '"')
+      }
+    }, r, names(df))
+    paste0("{", paste(vals, collapse = ","), "}")
+  })
+  paste0("[", paste(rows, collapse = ","), "]")
+}
+
+partidos_nom <- colnames(sims)
+lista_prov_json <- lapply(1:nrow(provincias), function(i) {
+  medias <- round(colMeans(escanos_prov[, i, ]), 2)
+  keep <- which(medias > 0.05)
+  items <- paste0('{"p":"', partidos_nom[keep], '","e":', medias[keep], '}', collapse = ",")
+  paste0('{"prov":"', provincias$provincia_26[i], '","esc":', provincias$escanos[i], ',"rep":[', items, ']}')
+})
+json_provincias <- paste0("[", paste(lista_prov_json, collapse = ","), "]")
+
+set.seed(123)
+sims_sub <- sims[sample(nrow(sims), 1000), c("PP", "VOX", "PSOE", "ERC", "BILDU", "FA", "JUNTS", "PNV", "BNG", "CC", "PODEMOS")]
+json_sims <- to_json_df(sims_sub)
+json_resumen <- to_json_df(resumen)
+json_disputados <- to_json_df(disputados %>% select(Provincia, Partido, Media_esc, Prob_ganar_extra) %>% mutate(Media_esc = round(Media_esc, 2)))
+
+plantilla_html <- '<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Modelo Electoral 29N · Proyección Congreso</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: "Inter", sans-serif; background-color: #f8fafc; color: #0f172a; }
+    .tab-active { border-bottom: 2px solid #0f172a; color: #0f172a; font-weight: 600; }
+  </style>
+</head>
+<body class="antialiased">
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-10">
+    <div class="max-w-6xl mx-auto px-4 py-4 flex flex-col sm:flex-row justify-between items-center gap-4">
+      <div>
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Análisis Demoscópico & Simulación</span>
+        <h1 class="text-xl font-bold text-slate-900">Elecciones Generales 29N · Congreso (350 escaños)</h1>
+      </div>
+      <nav class="flex gap-6 text-sm text-slate-500">
+        <button onclick="showTab(\'panorama\')" id="btn-panorama" class="pb-1 tab-active">Panorama & Pactómetro</button>
+        <button onclick="showTab(\'provincias\')" id="btn-provincias" class="pb-1">52 Circunscripciones</button>
+        <button onclick="showTab(\'metodologia\')" id="btn-metodologia" class="pb-1">Metodología</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-8">
+    <!-- KPIs -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs text-slate-500 uppercase font-semibold">Bloque PP + VOX</p>
+        <p class="text-2xl font-bold text-slate-900 mt-1">194,9 esc.</p>
+        <p class="text-xs text-emerald-600 font-medium mt-1">99,0% prob. mayoría (&ge;176)</p>
+      </div>
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs text-slate-500 uppercase font-semibold">Primera Fuerza (PP)</p>
+        <p class="text-2xl font-bold text-[#0056A8] mt-1">132 esc.</p>
+        <p class="text-xs text-slate-500 mt-1">Horquilla 80%: 118 – 146</p>
+      </div>
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs text-slate-500 uppercase font-semibold">Segunda Fuerza (PSOE)</p>
+        <p class="text-2xl font-bold text-[#E30613] mt-1">117 esc.</p>
+        <p class="text-xs text-slate-500 mt-1">Horquilla 80%: 105 – 130</p>
+      </div>
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs text-slate-500 uppercase font-semibold">Motor Estadístico</p>
+        <p class="text-2xl font-bold text-slate-900 mt-1">10.000 sims</p>
+        <p class="text-xs text-slate-500 mt-1">Monte Carlo + Ley D\'Hondt</p>
+      </div>
+    </div>
+
+    <!-- TAB 1: PANORAMA Y PACTÓMETRO -->
+    <section id="tab-panorama" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div class="lg:col-span-2 bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+        <h2 class="text-base font-bold mb-1">Reparto de Escaños Proyectado</h2>
+        <p class="text-xs text-slate-500 mb-4">Media e intervalo de confianza al 80% (percentiles P10 - P90)</p>
+        <canvas id="chartMain" height="230"></canvas>
+      </div>
+
+      <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
+        <div>
+          <h2 class="text-base font-bold mb-1">Pactómetro Interactivo</h2>
+          <p class="text-xs text-slate-500 mb-4">Marca partidos para calcular su suma y probabilidad de superar los 176 escaños:</p>
+          <div id="pactosCheckboxes" class="grid grid-cols-2 gap-2 text-sm mb-6"></div>
+        </div>
+        <div class="bg-slate-50 p-5 rounded-xl border border-slate-200 text-center">
+          <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Suma Seleccionada</span>
+          <div id="pactoSuma" class="text-3xl font-bold text-slate-900 my-1">195 escaños</div>
+          <div id="pactoHorquilla" class="text-xs text-slate-500 mb-3">Horquilla 80%: 184 – 206</div>
+          <div class="w-full bg-slate-200 rounded-full h-2.5 mb-2">
+            <div id="pactoBar" class="bg-emerald-600 h-2.5 rounded-full transition-all duration-300" style="width: 99%"></div>
+          </div>
+          <div id="pactoProb" class="text-sm font-semibold text-emerald-700">Probabilidad &ge; 176: 99.0%</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: PROVINCIAS -->
+    <section id="tab-provincias" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+        <h2 class="text-base font-bold mb-1">Top 12 Escaños Más Disputados</h2>
+        <p class="text-xs text-slate-500 mb-4">Circunscripciones donde el último escaño D\'Hondt está al ~50%</p>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm text-left">
+            <thead class="text-xs text-slate-400 uppercase border-b">
+              <tr><th class="py-2">Provincia</th><th>Partido</th><th>Media</th><th>Prob. Extra</th></tr>
+            </thead>
+            <tbody id="tablaDisputados" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+        <div class="flex justify-between items-center mb-4">
+          <div>
+            <h2 class="text-base font-bold">Detalle por Circunscripción</h2>
+            <p class="text-xs text-slate-500">Escaños medios proyectados</p>
+          </div>
+          <select id="selectProv" onchange="renderProv()" class="border border-slate-300 rounded-lg px-3 py-1.5 text-sm bg-white"></select>
+        </div>
+        <canvas id="chartProv" height="220"></canvas>
+      </div>
+    </section>
+
+    <!-- TAB 3: METODOLOGÍA -->
+    <section id="tab-metodologia" class="hidden bg-white p-8 rounded-xl border border-slate-200 shadow-sm space-y-6">
+      <h2 class="text-lg font-bold">Arquitectura Estadística del Modelo</h2>
+      <div class="grid md:grid-cols-3 gap-6 text-sm text-slate-600">
+        <div class="p-4 bg-slate-50 rounded-lg">
+          <h3 class="font-bold text-slate-900 mb-2">1. Poll of Polls Ponderado</h3>
+          <p>Agregación de encuestas publicadas hasta el cierre demoscópico ponderando por tamaño muestral (&radic;N), decaimiento temporal exponencial y corrección de <em>house effects</em> históricos.</p>
+        </div>
+        <div class="p-4 bg-slate-50 rounded-lg">
+          <h3 class="font-bold text-slate-900 mb-2">2. Granularidad Municipal (2023 &rarr; 2026)</h3>
+          <p>Cruce de 90.246 registros municipales de 2023 con las candidaturas oficiales del BOE (<em>candidatos-2026.csv</em>) y el reparto actualizado de 350 diputados por circunscripción.</p>
+        </div>
+        <div class="p-4 bg-slate-50 rounded-lg">
+          <h3 class="font-bold text-slate-900 mb-2">3. Monte Carlo & Ley D\'Hondt</h3>
+          <p>10.000 simulaciones mediante distribución normal multivariante con matriz de covarianzas entre bloques y aplicación exacta de la regla D\'Hondt (barrera legal del 3%).</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const resumen = __JSON_RESUMEN__;
+    const sims = __JSON_SIMS__;
+    const provincias = __JSON_PROVINCIAS__;
+    const disputados = __JSON_DISPUTADOS__;
+    const colores = {
+      PP:"#0056A8", PSOE:"#E30613", VOX:"#63BE21", ERC:"#FFB232", BILDU:"#00ACA0",
+      FA:"#E51C55", JUNTS:"#00C3B2", PNV:"#008000", BNG:"#76B3DD", CC:"#FFD700", PODEMOS:"#6B2E68"
+    };
+
+    function showTab(id) {
+      ["panorama","provincias","metodologia"].forEach(t => {
+        document.getElementById("tab-"+t).classList.add("hidden");
+        document.getElementById("btn-"+t).classList.remove("tab-active");
+      });
+      document.getElementById("tab-"+id).classList.remove("hidden");
+      document.getElementById("btn-"+id).classList.add("tab-active");
+    }
+
+    // Gráfico Principal
+    new Chart(document.getElementById("chartMain"), {
+      type: "bar",
+      data: {
+        labels: resumen.map(d => d.Partido),
+        datasets: [{
+          label: "Escaños Medios",
+          data: resumen.map(d => d.Media),
+          backgroundColor: resumen.map(d => colores[d.Partido] || "#64748b"),
+          borderRadius: 6
+        }]
+      },
+      options: {
+        indexAxis: "y",
+        plugins: { legend: { display: false } },
+        scales: { x: { max: 160, grid: { color: "#f1f5f9" } }, y: { grid: { display: false } } }
+      }
+    });
+
+    // Pactómetro
+    const partidosPacto = ["PP","VOX","PSOE","ERC","BILDU","FA","JUNTS","PNV","BNG","CC","PODEMOS"];
+    const cont = document.getElementById("pactosCheckboxes");
+    partidosPacto.forEach(p => {
+      const checked = (p === "PP" || p === "VOX") ? "checked" : "";
+      cont.innerHTML += `<label class="flex items-center gap-2 p-2 rounded border border-slate-200 cursor-pointer hover:bg-slate-50">
+        <input type="checkbox" value="${p}" ${checked} onchange="calcPacto()" class="accent-slate-900">
+        <span class="w-2.5 h-2.5 rounded-full" style="background:${colores[p]}"></span>
+        <span class="font-medium">${p}</span>
+      </label>`;
+    });
+
+    function calcPacto() {
+      const sel = Array.from(document.querySelectorAll("#pactosCheckboxes input:checked")).map(i => i.value);
+      if (sel.length === 0) {
+        document.getElementById("pactoSuma").innerText = "0 escaños";
+        document.getElementById("pactoHorquilla").innerText = "Selecciona al menos un partido";
+        document.getElementById("pactoProb").innerText = "Probabilidad >= 176: 0%";
+        document.getElementById("pactoBar").style.width = "0%";
+        return;
+      }
+      const sumas = sims.map(s => sel.reduce((acc, p) => acc + (s[p] || 0), 0)).sort((a,b) => a - b);
+      const media = (sumas.reduce((a,b) => a + b, 0) / sumas.length).toFixed(1);
+      const p10 = sumas[Math.floor(sumas.length * 0.10)];
+      const p90 = sumas[Math.floor(sumas.length * 0.90)];
+      const prob = ((sumas.filter(v => v >= 176).length / sumas.length) * 100).toFixed(1);
+      document.getElementById("pactoSuma").innerText = `${media} escaños`;
+      document.getElementById("pactoHorquilla").innerText = `Horquilla 80%: ${p10} – ${p90}`;
+      document.getElementById("pactoProb").innerText = `Probabilidad >= 176: ${prob}%`;
+      document.getElementById("pactoBar").style.width = `${Math.min(prob, 100)}%`;
+      document.getElementById("pactoBar").className = `h-2.5 rounded-full transition-all duration-300 ${prob >= 50 ? "bg-emerald-600" : "bg-rose-500"}`;
+    }
+    calcPacto();
+
+    // Tabla Disputados
+    const tb = document.getElementById("tablaDisputados");
+    disputados.forEach(d => {
+      tb.innerHTML += `<tr><td class="py-2 font-medium">${d.Provincia}</td><td>${d.Partido}</td><td>${d.Media_esc}</td><td class="font-semibold text-slate-700">${d.Prob_ganar_extra}%</td></tr>`;
+    });
+
+    // Selector Provincias
+    const selProv = document.getElementById("selectProv");
+    provincias.sort((a,b) => a.prov.localeCompare(b.prov)).forEach(p => {
+      selProv.innerHTML += `<option value="${p.prov}" ${p.prov==="Madrid"?"selected":""}>${p.prov} (${p.esc} esc.)</option>`;
+    });
+
+    let chartProvInst = null;
+    function renderProv() {
+      const pObj = provincias.find(x => x.prov === selProv.value);
+      if (chartProvInst) chartProvInst.destroy();
+      chartProvInst = new Chart(document.getElementById("chartProv"), {
+        type: "bar",
+        data: {
+          labels: pObj.rep.map(x => x.p),
+          datasets: [{ data: pObj.rep.map(x => x.e), backgroundColor: pObj.rep.map(x => colores[x.p] || "#64748b"), borderRadius: 6 }]
+        },
+        options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+      });
+    }
+    renderProv();
+  </script>
+</body>
+</html>'
+
+# Sustitución directa sin límite de tamaño
+html_final <- plantilla_html
+html_final <- sub("__JSON_RESUMEN__", json_resumen, html_final, fixed = TRUE)
+html_final <- sub("__JSON_SIMS__", json_sims, html_final, fixed = TRUE)
+html_final <- sub("__JSON_PROVINCIAS__", json_provincias, html_final, fixed = TRUE)
+html_final <- sub("__JSON_DISPUTADOS__", json_disputados, html_final, fixed = TRUE)
+
+writeLines(html_final, paste0(ruta, "dashboard_elecciones_29N.html"), useBytes = TRUE)
+cat("¡Web generada con éxito en:", paste0(ruta, "dashboard_elecciones_29N.html"), "!\n")
+```

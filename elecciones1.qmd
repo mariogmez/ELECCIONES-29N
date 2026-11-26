@@ -1,0 +1,423 @@
+---
+title: "elecciones_29N"
+author: "MARIO GOMEZ"
+format: html
+editor: visual
+---
+
+```{r}
+install.packages(c("dplyr", "tidyr"))
+```
+
+```{r}
+library(dplyr)
+library(tidyr)
+
+# 1. Últimas encuestas publicadas hasta el cierre demoscópico (23N)
+encuestas <- tibble::tribble(
+  ~casa,          ~N,   ~dias, ~PP,  ~PSOE, ~VOX, ~FA, ~PODEMOS, ~SALF,
+  "40dB",         2000, 1,     31.8, 30.9,  17.3, 4.4, 1.3,      1.1,
+  "SocioMetrica", 7266, 1,     32.1, 28.7,  18.4, 4.9, 1.0,      1.0,
+  "Data10",       3000, 2,     32.1, 27.0,  19.0, 6.6, 1.2,      1.0,
+  "Sondaxe",      1000, 2,     31.1, 28.2,  17.3, 5.4, 2.0,      1.5,
+  "SigmaDos",     4616, 2,     31.7, 28.3,  17.9, 7.2, 1.5,      0.7,
+  "EM-Analytics", 7982, 2,     31.2, 28.4,  18.3, 5.8, 1.8,      0.9,
+  "Ipsos",        1999, 3,     30.3, 29.8,  17.9, 4.8, 1.0,      1.1,
+  "CIS",          8000, 6,     24.7, 34.4,  15.6, 5.5, 1.5,      1.0
+)
+
+# 2. Cálculo de pesos: raíz(N) * decaimiento temporal
+# Penalización al CIS (0.25) por desviación sistemática respecto al resto del consenso.
+# Cambia 0.25 a 1.0 para peso completo, o a 0.0 para excluirlo.
+encuestas <- encuestas %>%
+  mutate(
+    peso_base = sqrt(N) * exp(-0.15 * dias),
+    peso_base = if_else(casa == "CIS", peso_base * 0.25, peso_base),
+    peso_norm = peso_base / sum(peso_base)
+  )
+
+# 3. Estimación nacional ponderada
+estimacion_nacional <- encuestas %>%
+  summarise(across(c(PP, PSOE, VOX, FA, PODEMOS, SALF), ~ weighted.mean(.x, peso_norm)))
+
+print("=== ESTIMACIÓN NACIONAL PONDERADA (29N) ===")
+estimacion_nacional %>%
+  pivot_longer(everything(), names_to = "Partido", values_to = "Porcentaje") %>%
+  mutate(Porcentaje = round(Porcentaje, 2)) %>%
+  print()
+```
+
+```{r}
+library(readr)
+library(dplyr)
+
+# 1. Cargar los tres ficheros descargados
+municipios_2023 <- read_csv("../Desktop/elecciones/congreso-2023-municipios.csv")
+escanos_2026    <- read_csv("../Desktop/elecciones/escanos-2026.csv")
+candidatos_2026 <- read_csv("../Desktop/elecciones/candidatos-2026.csv")
+
+# 2. Inspeccionar las columnas de cada tabla
+cat("=== ESCANOS 2026 ===\n")
+glimpse(escanos_2026)
+
+cat("\n=== MUNICIPIOS 2023 ===\n")
+glimpse(municipios_2023)
+
+cat("\n=== CANDIDATOS 2026 (primeras filas) ===\n")
+head(candidatos_2026, 10)
+```
+
+```{r}
+library(readr)
+library(dplyr)
+library(stringr)
+
+# Ajusta tu ruta si hace falta
+ruta <- "../Desktop/elecciones/"
+
+municipios_2023 <- read_csv(paste0(ruta, "congreso-2023-municipios.csv"), show_col_types = FALSE)
+escanos_2026    <- read_csv(paste0(ruta, "escanos-2026.csv"), show_col_types = FALSE)
+candidatos_2026 <- read_csv(paste0(ruta, "candidatos-2026.csv"), show_col_types = FALSE) # Corregido .csv
+
+# 1. Filtrar solo las 52 circunscripciones del Congreso
+congreso_2026 <- escanos_2026 %>%
+  filter(!is.na(diputados_2026) & diputados_2026 > 0) %>%
+  select(codigo, circunscripcion, diputados_2026, diputados_2023)
+
+cat("Total circunscripciones Congreso:", nrow(congreso_2026), "\n")
+cat("Total escaños 2026:", sum(congreso_2026$diputados_2026), "\n\n")
+
+# 2. Agregar votos de 2023 por provincia y candidatura
+# Primero sacamos los votos válidos por municipio (sin duplicar por partido) y sumamos por provincia
+validos_prov_2023 <- municipios_2023 %>%
+  distinct(ine_municipio, provincia, validos) %>%
+  group_by(provincia) %>%
+  summarise(validos_2023 = sum(validos, na.rm = TRUE), .groups = "drop")
+
+votos_prov_2023 <- municipios_2023 %>%
+  group_by(provincia, siglas, candidatura) %>%
+  summarise(votos_2023 = sum(votos, na.rm = TRUE), .groups = "drop") %>%
+  left_join(validos_prov_2023, by = "provincia") %>%
+  mutate(pct_2023 = (votos_2023 / validos_2023) * 100)
+
+# 3. Ver las principales siglas de 2023 a nivel nacional para mapear con 2026
+cat("=== TOP CANDIDATURAS 2023 (NACIONAL) ===\n")
+votos_prov_2023 %>%
+  group_by(siglas) %>%
+  summarise(votos_tot = sum(votos_2023), .groups = "drop") %>%
+  mutate(pct_nac = round(votos_tot / sum(validos_prov_2023$validos_2023) * 100, 2)) %>%
+  arrange(desc(votos_tot)) %>%
+  head(15) %>%
+  print()
+
+# 4. Ver las candidaturas que se presentan al Congreso en 2026
+cat("\n=== CANDIDATURAS CONGRESO 2026 (TOP POR Nº CIRCUNSCRIPCIONES) ===\n")
+candidatos_2026 %>%
+  filter(str_detect(tolower(camara), "congreso")) %>%
+  distinct(circunscripcion, candidatura) %>%
+  count(candidatura, sort = TRUE) %>%
+  head(20) %>%
+  print()
+```
+
+```{r}
+library(readr)
+library(dplyr)
+library(tidyr)
+library(stringr)
+
+ruta <- "../Desktop/elecciones/"
+
+municipios_2023 <- read_csv(paste0(ruta, "congreso-2023-municipios.csv"), show_col_types = FALSE)
+escanos_2026    <- read_csv(paste0(ruta, "escanos-2026.csv"), show_col_types = FALSE)
+candidatos_2026 <- read_csv(paste0(ruta, "candidatos-2026.csv"), show_col_types = FALSE)
+
+# 1. Circunscripciones y escaños 2026
+congreso_2026 <- escanos_2026 %>%
+  filter(!is.na(diputados_2026) & diputados_2026 > 0) %>%
+  select(codigo, provincia = circunscripcion, escanos = diputados_2026)
+
+# 2. Agregar votos válidos y por partido en 2023, normalizando marcas autonómicas
+validos_2023 <- municipios_2023 %>%
+  distinct(ine_municipio, provincia, validos) %>%
+  group_by(provincia) %>%
+  summarise(validos_2023 = sum(validos, na.rm = TRUE), .groups = "drop")
+
+votos_2023_fam <- municipios_2023 %>%
+  mutate(
+    familia = case_when(
+      siglas == "PP" | str_detect(siglas, "^PP-") ~ "PP",
+      siglas %in% c("PSOE", "PSC", "PSdeG-PSOE", "PSE-EE (PSOE)") | str_detect(siglas, "PSOE") ~ "PSOE",
+      siglas == "VOX" ~ "VOX",
+      str_detect(siglas, "SUMAR") ~ "SUMAR_23",
+      siglas == "ERC" ~ "ERC",
+      str_detect(siglas, "JUNTS|JxCAT") ~ "JUNTS",
+      str_detect(siglas, "Bildu") ~ "BILDU",
+      str_detect(siglas, "PNV") ~ "PNV",
+      str_detect(siglas, "B\\.N\\.G|BNG") ~ "BNG",
+      siglas %in% c("CCa", "CC") ~ "CC",
+      siglas == "U.P.N." | siglas == "UPN" ~ "UPN",
+      TRUE ~ "OTROS"
+    )
+  ) %>%
+  group_by(provincia, familia) %>%
+  summarise(votos = sum(votos, na.rm = TRUE), .groups = "drop") %>%
+  left_join(validos_2023, by = "provincia") %>%
+  mutate(pct_23 = (votos / validos_2023) * 100)
+
+# Comprobar totales nacionales reales de 2023 por familia
+tot_nac_23 <- votos_2023_fam %>%
+  group_by(familia) %>%
+  summarise(votos_nac = sum(votos), .groups = "drop") %>%
+  mutate(pct_nac_23 = votos_nac / sum(validos_2023$validos_2023) * 100)
+
+print("=== BASE NACIONAL REAL 2023 NORMALIZADA ===")
+print(tot_nac_23 %>% arrange(desc(pct_nac_23)))
+
+# 3. Detectar presencia real de listas en 2026 por provincia (desde candidatos-2026.csv)
+listas_2026 <- candidatos_2026 %>%
+  filter(str_detect(tolower(camara), "congreso")) %>%
+  distinct(provincia = circunscripcion, candidatura) %>%
+  mutate(
+    cand_up = toupper(candidatura),
+    familia_26 = case_when(
+      str_detect(cand_up, "PARTIDO POPULAR|^PP") ~ "PP",
+      str_detect(cand_up, "SOCIALISTA|PSC|PSDEG|PSE-EE") ~ "PSOE",
+      cand_up == "VOX" ~ "VOX",
+      str_detect(cand_up, "FRENTE AMPLIO|FRONT AMPLI") ~ "FA",
+      cand_up == "PODEMOS" ~ "PODEMOS",
+      str_detect(cand_up, "SE ACABÓ LA FIESTA") ~ "SALF",
+      str_detect(cand_up, "ESQUERRA REPUBLICANA") ~ "ERC",
+      str_detect(cand_up, "JUNTS") ~ "JUNTS",
+      str_detect(cand_up, "BILDU") ~ "BILDU",
+      str_detect(cand_up, "VASCO|PNV") ~ "PNV",
+      str_detect(cand_up, "GALEGO|BNG") ~ "BNG",
+      str_detect(cand_up, "COALICIÓN CANARIA") ~ "CC",
+      str_detect(cand_up, "UNIÓN DEL PUEBLO NAVARRO") ~ "UPN",
+      TRUE ~ "OTROS"
+    )
+  ) %>%
+  filter(familia_26 != "OTROS") %>%
+  distinct(provincia, familia_26) %>%
+  mutate(presente_26 = 1)
+
+# 4. Estimación nacional del Paso 1 (29N)
+est_26 <- c(
+  PP = 31.40,
+  PSOE = 28.80,
+  VOX = 18.00,
+  FA = 5.63,
+  PODEMOS = 1.38,
+  SALF = 0.99
+)
+
+# Ratios de cambio (Proportional Swing) respecto a 2023
+# Para FA y PODEMOS partimos de la base conjunta de SUMAR_23 (12.33%)
+base_23_vec <- setNames(tot_nac_23$pct_nac_23, tot_nac_23$familia)
+
+# 5. Construir matriz provincial 2026
+matriz_prov <- votos_2023_fam %>%
+  select(provincia, familia, pct_23) %>%
+  pivot_wider(names_from = familia, values_from = pct_23, values_fill = 0) %>%
+  left_join(congreso_2026, by = "provincia") %>%
+  left_join(validos_2023, by = "provincia")
+
+# Verificar si algún nombre de provincia difiere entre congreso_2026 y validos_2023
+cat("\nProvincias sin cruzar escaños:", sum(is.na(matriz_prov$escanos)), "\n")
+```
+
+```{r}
+library(readr)
+library(dplyr)
+library(tidyr)
+library(stringr)
+
+set.seed(20261129)
+
+ruta <- "../Desktop/elecciones/"
+
+municipios_2023 <- read_csv(paste0(ruta, "congreso-2023-municipios.csv"), show_col_types = FALSE)
+escanos_2026    <- read_csv(paste0(ruta, "escanos-2026.csv"), show_col_types = FALSE)
+candidatos_2026 <- read_csv(paste0(ruta, "candidatos-2026.csv"), show_col_types = FALSE)
+
+# 1. Circunscripciones y escaños 2026 por código INE (01..52)
+congreso_2026 <- escanos_2026 %>%
+  filter(!is.na(diputados_2026) & diputados_2026 > 0) %>%
+  mutate(cod_prov = str_pad(as.character(codigo), 2, pad = "0")) %>%
+  select(cod_prov, provincia_26 = circunscripcion, escanos = diputados_2026)
+
+# 2. Votos válidos y resultados normalizados 2023 por código INE
+validos_2023 <- municipios_2023 %>%
+  mutate(cod_prov = substr(str_pad(as.character(ine_municipio), 5, pad = "0"), 1, 2)) %>%
+  distinct(ine_municipio, cod_prov, validos) %>%
+  group_by(cod_prov) %>%
+  summarise(validos_2023 = sum(validos, na.rm = TRUE), .groups = "drop")
+
+votos_2023_fam <- municipios_2023 %>%
+  mutate(
+    cod_prov = substr(str_pad(as.character(ine_municipio), 5, pad = "0"), 1, 2),
+    familia = case_when(
+      siglas == "PP" | str_detect(siglas, "^PP-") ~ "PP",
+      siglas %in% c("PSOE", "PSC", "PSdeG-PSOE", "PSE-EE (PSOE)") | str_detect(siglas, "PSOE") ~ "PSOE",
+      siglas == "VOX" ~ "VOX",
+      str_detect(siglas, "SUMAR") ~ "SUMAR_23",
+      siglas == "ERC" ~ "ERC",
+      str_detect(siglas, "JUNTS|JxCAT") ~ "JUNTS",
+      str_detect(siglas, "Bildu") ~ "BILDU",
+      str_detect(siglas, "PNV") ~ "PNV",
+      str_detect(siglas, "B\\.N\\.G|BNG") ~ "BNG",
+      siglas %in% c("CCa", "CC") ~ "CC",
+      siglas %in% c("U.P.N.", "UPN") ~ "UPN",
+      TRUE ~ "OTROS"
+    )
+  ) %>%
+  group_by(cod_prov, familia) %>%
+  summarise(votos = sum(votos, na.rm = TRUE), .groups = "drop") %>%
+  left_join(validos_2023, by = "cod_prov") %>%
+  mutate(pct_23 = (votos / validos_2023) * 100)
+
+tot_nac_23 <- votos_2023_fam %>%
+  group_by(familia) %>%
+  summarise(votos_nac = sum(votos), .groups = "drop") %>%
+  mutate(pct_nac_23 = votos_nac / sum(validos_2023$validos_2023) * 100)
+
+base_23 <- setNames(tot_nac_23$pct_nac_23, tot_nac_23$familia)
+
+# 3. Presencia real de candidaturas en 2026 (con sufijo _pres garantizado)
+listas_2026 <- candidatos_2026 %>%
+  filter(str_detect(tolower(camara), "congreso")) %>%
+  distinct(circunscripcion, candidatura) %>%
+  mutate(
+    cand_up = toupper(candidatura),
+    familia_26 = case_when(
+      str_detect(cand_up, "PARTIDO POPULAR|^PP") ~ "PP_pres",
+      str_detect(cand_up, "SOCIALISTA|PSC|PSDEG|PSE-EE") ~ "PSOE_pres",
+      cand_up == "VOX" ~ "VOX_pres",
+      str_detect(cand_up, "FRENTE AMPLIO|FRONT AMPLI|COMPROMÍS-FRONT") ~ "FA_pres",
+      cand_up == "PODEMOS" ~ "PODEMOS_pres",
+      str_detect(cand_up, "SE ACABÓ LA FIESTA") ~ "SALF_pres",
+      str_detect(cand_up, "ESQUERRA REPUBLICANA") ~ "ERC_pres",
+      str_detect(cand_up, "JUNTS") ~ "JUNTS_pres",
+      str_detect(cand_up, "BILDU") ~ "BILDU_pres",
+      str_detect(cand_up, "VASCO|PNV") ~ "PNV_pres",
+      str_detect(cand_up, "GALEGO|BNG") ~ "BNG_pres",
+      str_detect(cand_up, "COALICIÓN CANARIA") ~ "CC_pres",
+      str_detect(cand_up, "UNIÓN DEL PUEBLO NAVARRO|UPN") ~ "UPN_pres",
+      TRUE ~ "OTROS"
+    )
+  ) %>%
+  filter(familia_26 != "OTROS") %>%
+  distinct(circunscripcion, familia_26) %>%
+  mutate(presente = 1) %>%
+  pivot_wider(names_from = familia_26, values_from = presente, values_fill = 0)
+
+# Garantizar que exista UPN_pres aunque no saliera en el filtro
+if (!"UPN_pres" %in% names(listas_2026)) listas_2026$UPN_pres <- 0
+
+# 4. Construir matriz base de las 52 provincias
+matriz_base <- votos_2023_fam %>%
+  select(cod_prov, familia, pct_23) %>%
+  pivot_wider(names_from = familia, values_from = pct_23, values_fill = 0) %>%
+  right_join(congreso_2026, by = "cod_prov") %>%
+  left_join(validos_2023, by = "cod_prov") %>%
+  left_join(listas_2026, by = c("provincia_26" = "circunscripcion"))
+
+# Rellenar NAs en columnas _pres
+cols_pres <- grep("_pres$", names(matriz_base), value = TRUE)
+for (col in cols_pres) {
+  matriz_base[[col]][is.na(matriz_base[[col]])] <- 1
+}
+
+# 5. Proyección puntual 2026 (Proportional Swing)
+est_26 <- c(PP = 31.40, PSOE = 28.80, VOX = 18.00, FA = 5.63, PODEMOS = 1.38, SALF = 0.99)
+
+peso_salf_prov <- (matriz_base$VOX / mean(matriz_base$VOX)) * 0.5 + 0.5
+peso_salf_prov <- peso_salf_prov / weighted.mean(peso_salf_prov, matriz_base$validos_2023)
+
+proy_26 <- matriz_base %>%
+  mutate(
+    base_pp_ajustada = if_else(cod_prov == "31" & UPN_pres == 0, PP + UPN, PP),
+    PP_26      = base_pp_ajustada * (est_26["PP"] / base_23["PP"]),
+    PSOE_26    = PSOE * (est_26["PSOE"] / base_23["PSOE"]),
+    VOX_26     = VOX * (est_26["VOX"] / base_23["VOX"]),
+    FA_26      = if_else(FA_pres == 1, SUMAR_23 * (est_26["FA"] / base_23["SUMAR_23"]), 0),
+    PODEMOS_26 = if_else(PODEMOS_pres == 1, SUMAR_23 * (est_26["PODEMOS"] / base_23["SUMAR_23"]), 0),
+    SALF_26    = if_else(SALF_pres == 1, est_26["SALF"] * peso_salf_prov, 0),
+    ERC_26     = ERC,
+    JUNTS_26   = JUNTS,
+    BILDU_26   = BILDU,
+    PNV_26     = PNV,
+    BNG_26     = BNG,
+    CC_26      = CC,
+    UPN_26     = if_else(UPN_pres == 1, UPN, 0)
+  )
+
+partidos_cols <- c("PP_26", "PSOE_26", "VOX_26", "FA_26", "PODEMOS_26", "SALF_26",
+                   "ERC_26", "JUNTS_26", "BILDU_26", "PNV_26", "BNG_26", "CC_26", "UPN_26")
+partidos_nom  <- gsub("_26$", "", partidos_cols)
+
+# 6. Ley D'Hondt (barrera 3%)
+dhondt_provincia <- function(votos_vec, n_escanos) {
+  umbral <- sum(votos_vec) * 1.025 * 0.03
+  votos_validos <- ifelse(votos_vec >= umbral, votos_vec, 0)
+  if (sum(votos_validos) == 0) return(rep(0, length(votos_vec)))
+  
+  cocientes <- outer(votos_validos, 1:n_escanos, "/")
+  orden <- order(cocientes, decreasing = TRUE)[1:n_escanos]
+  ganadores <- ((orden - 1) %% length(votos_vec)) + 1
+  tabulate(ganadores, nbins = length(votos_vec))
+}
+
+# 7. Simulación Monte Carlo (10.000 elecciones)
+n_sims <- 10000
+n_prov <- nrow(proy_26)
+n_part <- length(partidos_cols)
+
+matriz_pct_base <- as.matrix(proy_26[, partidos_cols])
+escanos_vec     <- proy_26$escanos
+resultados_sims <- matrix(0, nrow = n_sims, ncol = n_part)
+colnames(resultados_sims) <- partidos_nom
+
+sd_nac <- c(PP = 2.1, PSOE = 2.1, VOX = 1.7, FA = 1.1, PODEMOS = 0.6, SALF = 0.5,
+            ERC = 0.4, JUNTS = 0.4, BILDU = 0.3, PNV = 0.3, BNG = 0.2, CC = 0.2, UPN = 0.15)
+
+for (s in 1:n_sims) {
+  shock_nac <- rnorm(n_part, mean = 0, sd = sd_nac)
+  pct_sim <- sweep(matriz_pct_base, 2, shock_nac, "+") + matrix(rnorm(n_prov * n_part, 0, 1.1), nrow = n_prov)
+  
+  pct_sim[matriz_pct_base == 0] <- 0
+  pct_sim[pct_sim < 0] <- 0
+  
+  escanos_tot <- integer(n_part)
+  for (p in 1:n_prov) {
+    escanos_tot <- escanos_tot + dhondt_provincia(pct_sim[p, ], escanos_vec[p])
+  }
+  resultados_sims[s, ] <- escanos_tot
+}
+
+# 8. Resumen estadístico
+resumen <- tibble(
+  Partido = partidos_nom,
+  Media   = round(colMeans(resultados_sims), 1),
+  Mediana = apply(resultados_sims, 2, median),
+  P10     = apply(resultados_sims, 2, quantile, probs = 0.10),
+  P90     = apply(resultados_sims, 2, quantile, probs = 0.90)
+) %>%
+  arrange(desc(Media))
+
+cat("\n======================================================\n")
+cat("  PROYECCIÓN CONGRESO 29N (10.000 SIMULACIONES)       \n")
+cat("======================================================\n")
+print(resumen, n = 15)
+
+pp_vox_upn <- resultados_sims[, "PP"] + resultados_sims[, "VOX"] + resultados_sims[, "UPN"]
+izq_pluri  <- resultados_sims[, "PSOE"] + resultados_sims[, "FA"] + resultados_sims[, "PODEMOS"] +
+  resultados_sims[, "ERC"] + resultados_sims[, "JUNTS"] + resultados_sims[, "BILDU"] +
+  resultados_sims[, "PNV"] + resultados_sims[, "BNG"] + resultados_sims[, "CC"]
+
+cat("\n=== PROBABILIDAD DE MAYORÍA ABSOLUTA (>= 176) ===\n")
+cat(sprintf("PP + VOX (+ UPN) >= 176       : %.1f%% (Media: %.1f escaños)\n",
+            mean(pp_vox_upn >= 176) * 100, mean(pp_vox_upn)))
+cat(sprintf("Bloque Investidura 2023 >= 176: %.1f%% (Media: %.1f escaños)\n",
+            mean(izq_pluri >= 176) * 100, mean(izq_pluri)))
+```
